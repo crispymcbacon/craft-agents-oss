@@ -25,6 +25,7 @@ import type { WindowManager } from "./window-manager";
 
 let autoUpdater: import("electron-updater").AppUpdater | null = null;
 let autoUpdaterReady = false;
+let autoUpdaterInitPromise: Promise<import("electron-updater").AppUpdater | null> | null = null;
 
 // Module state — keeps track of update info for IPC queries
 let updateInfo: UpdateInfo = {
@@ -100,106 +101,111 @@ async function initAutoUpdater(): Promise<
   import("electron-updater").AppUpdater | null
 > {
   if (autoUpdaterReady) return autoUpdater;
+  if (autoUpdaterInitPromise) return autoUpdaterInitPromise;
   if (!app?.getVersion) return null;
 
-  try {
-    const updaterModule = await import("electron-updater");
-    autoUpdater = updaterModule.autoUpdater;
-  } catch (error) {
-    mainLog.warn("[auto-update] electron-updater unavailable:", error);
-    autoUpdater = null;
+  autoUpdaterInitPromise = (async () => {
+    try {
+      const updaterModule = await import("electron-updater");
+      autoUpdater = updaterModule.autoUpdater;
+    } catch (error) {
+      mainLog.warn("[auto-update] electron-updater unavailable:", error);
+      autoUpdater = null;
+      autoUpdaterReady = true;
+      return null;
+    }
+
+    if (!autoUpdater) {
+      autoUpdaterReady = true;
+      return null;
+    }
+
+    // Auto-download updates in the background after detection
+    autoUpdater.autoDownload = true;
+
+    // Install on app quit (if update is downloaded but user hasn't clicked "Restart")
+    autoUpdater.autoInstallOnAppQuit = true;
+
+    // Use the logger for electron-updater internal logging
+    autoUpdater.logger = {
+      info: (msg: unknown) => mainLog.info("[electron-updater]", msg),
+      warn: (msg: unknown) => mainLog.warn("[electron-updater]", msg),
+      error: (msg: unknown) => mainLog.error("[electron-updater]", msg),
+      debug: (msg: unknown) => mainLog.info("[electron-updater:debug]", msg),
+    };
+
+    // ─── Event handlers ───────────────────────────────────────────────────────────
+
+    autoUpdater.on("checking-for-update", () => {
+      mainLog.info("[auto-update] Checking for updates...");
+    });
+
+    autoUpdater.on("update-available", (info) => {
+      mainLog.info(
+        `[auto-update] Update available: ${updateInfo.currentVersion} → ${info.version}`,
+      );
+
+      updateInfo = {
+        ...updateInfo,
+        available: true,
+        latestVersion: info.version,
+        downloadState: "downloading",
+        downloadProgress: 0,
+      };
+      broadcastUpdateInfo();
+    });
+
+    autoUpdater.on("update-not-available", (info) => {
+      mainLog.info(`[auto-update] Already up to date (${info.version})`);
+
+      updateInfo = {
+        ...updateInfo,
+        available: false,
+        latestVersion: info.version,
+        downloadState: "idle",
+      };
+      broadcastUpdateInfo();
+    });
+
+    autoUpdater.on("download-progress", (progress) => {
+      const percent = Math.round(progress.percent);
+      updateInfo = { ...updateInfo, downloadProgress: percent };
+      broadcastDownloadProgress(percent);
+    });
+
+    autoUpdater.on("update-downloaded", async (info) => {
+      mainLog.info(`[auto-update] Update downloaded: v${info.version}`);
+
+      updateInfo = {
+        ...updateInfo,
+        available: true,
+        latestVersion: info.version,
+        downloadState: "ready",
+        downloadProgress: 100,
+      };
+      broadcastUpdateInfo();
+
+      // Rebuild menu to show "Install Update..." option
+      const { rebuildMenu } = await import("./menu");
+      rebuildMenu();
+    });
+
+    autoUpdater.on("error", (error) => {
+      mainLog.error("[auto-update] Error:", error.message);
+
+      updateInfo = {
+        ...updateInfo,
+        downloadState: "error",
+        error: error.message,
+      };
+      broadcastUpdateInfo();
+    });
+
     autoUpdaterReady = true;
-    return null;
-  }
+    return autoUpdater;
+  })();
 
-  if (!autoUpdater) {
-    autoUpdaterReady = true;
-    return null;
-  }
-
-  // Auto-download updates in the background after detection
-  autoUpdater.autoDownload = true;
-
-  // Install on app quit (if update is downloaded but user hasn't clicked "Restart")
-  autoUpdater.autoInstallOnAppQuit = true;
-
-  // Use the logger for electron-updater internal logging
-  autoUpdater.logger = {
-    info: (msg: unknown) => mainLog.info("[electron-updater]", msg),
-    warn: (msg: unknown) => mainLog.warn("[electron-updater]", msg),
-    error: (msg: unknown) => mainLog.error("[electron-updater]", msg),
-    debug: (msg: unknown) => mainLog.info("[electron-updater:debug]", msg),
-  };
-
-  // ─── Event handlers ───────────────────────────────────────────────────────────
-
-  autoUpdater.on("checking-for-update", () => {
-    mainLog.info("[auto-update] Checking for updates...");
-  });
-
-  autoUpdater.on("update-available", (info) => {
-    mainLog.info(
-      `[auto-update] Update available: ${updateInfo.currentVersion} → ${info.version}`,
-    );
-
-    updateInfo = {
-      ...updateInfo,
-      available: true,
-      latestVersion: info.version,
-      downloadState: "downloading",
-      downloadProgress: 0,
-    };
-    broadcastUpdateInfo();
-  });
-
-  autoUpdater.on("update-not-available", (info) => {
-    mainLog.info(`[auto-update] Already up to date (${info.version})`);
-
-    updateInfo = {
-      ...updateInfo,
-      available: false,
-      latestVersion: info.version,
-      downloadState: "idle",
-    };
-    broadcastUpdateInfo();
-  });
-
-  autoUpdater.on("download-progress", (progress) => {
-    const percent = Math.round(progress.percent);
-    updateInfo = { ...updateInfo, downloadProgress: percent };
-    broadcastDownloadProgress(percent);
-  });
-
-  autoUpdater.on("update-downloaded", async (info) => {
-    mainLog.info(`[auto-update] Update downloaded: v${info.version}`);
-
-    updateInfo = {
-      ...updateInfo,
-      available: true,
-      latestVersion: info.version,
-      downloadState: "ready",
-      downloadProgress: 100,
-    };
-    broadcastUpdateInfo();
-
-    // Rebuild menu to show "Install Update..." option
-    const { rebuildMenu } = await import("./menu");
-    rebuildMenu();
-  });
-
-  autoUpdater.on("error", (error) => {
-    mainLog.error("[auto-update] Error:", error.message);
-
-    updateInfo = {
-      ...updateInfo,
-      downloadState: "error",
-      error: error.message,
-    };
-    broadcastUpdateInfo();
-  });
-
-  autoUpdaterReady = true;
-  return autoUpdater;
+  return autoUpdaterInitPromise;
 }
 
 // ─── Exported API ─────────────────────────────────────────────────────────────
