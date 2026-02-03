@@ -16,6 +16,7 @@ import type { StoredAttachment, StoredMessage } from '@craft-agent/core/types';
 import type { Plan } from '../agent/plan-types.ts';
 import type { PermissionMode } from '../agent/mode-manager.ts';
 import { BUNDLED_CONFIG_DEFAULTS, type ConfigDefaults } from './config-defaults-schema.ts';
+import { DEFAULT_MODEL, DEFAULT_SETTINGS_MODEL } from './models.ts';
 
 // Re-export CONFIG_DIR for convenience (centralized in paths.ts)
 export { CONFIG_DIR } from './paths.ts';
@@ -35,11 +36,14 @@ import type { Workspace, AuthType } from '@craft-agent/core/types';
 export interface StoredConfig {
   authType?: AuthType;
   anthropicBaseUrl?: string;  // Custom Anthropic API base URL (for third-party compatible APIs)
-  customModel?: string;  // Custom model ID override (for third-party APIs like OpenRouter, Ollama)
+  customModel?: string;  // Legacy: single custom model ID override (third-party APIs)
+  customModels?: string[];  // Custom model IDs for third-party APIs
+  customModelDefault?: string;  // Default custom model ID when using third-party APIs
   workspaces: Workspace[];
   activeWorkspaceId: string | null;
   activeSessionId: string | null;  // Currently active session (primary scope)
   model?: string;
+  settingsModel?: string;  // Default model for settings/mini-agent edits
   // Notifications
   notificationsEnabled?: boolean;  // Desktop notifications for task completion (default: true)
   // Appearance
@@ -225,10 +229,83 @@ export function getModel(): string | null {
   return config?.model ?? null;
 }
 
+function isDirectClaudeModelId(modelId: string): boolean {
+  const trimmed = modelId.trim();
+  return trimmed.length > 0 && trimmed.toLowerCase().startsWith('claude-') && !trimmed.includes('/');
+}
+
 export function setModel(model: string): void {
   const config = loadStoredConfig();
   if (!config) return;
   config.model = model;
+  saveConfig(config);
+}
+
+/**
+ * Get the default model for settings/mini-agent edits.
+ * Falls back to DEFAULT_SETTINGS_MODEL if not set.
+ */
+export function getSettingsModel(): string {
+  const config = loadStoredConfig();
+  if (!config) {
+    return DEFAULT_SETTINGS_MODEL;
+  }
+
+  const stored = config.settingsModel?.trim();
+  const customModels = getCustomModels();
+
+  if (customModels.length > 0) {
+    if (stored && customModels.includes(stored)) {
+      return stored;
+    }
+    const fallback = getCustomModelDefault() ?? customModels[0];
+    if (fallback) {
+      config.settingsModel = fallback;
+      saveConfig(config);
+      return fallback;
+    }
+    return DEFAULT_SETTINGS_MODEL;
+  }
+
+  if (stored && stored.length > 0) {
+    if (isDirectClaudeModelId(stored)) {
+      return stored;
+    }
+    delete config.settingsModel;
+    saveConfig(config);
+  }
+
+  return DEFAULT_SETTINGS_MODEL;
+}
+
+/**
+ * Set the default model for settings/mini-agent edits.
+ */
+export function setSettingsModel(model: string): void {
+  const config = loadStoredConfig();
+  if (!config) return;
+  const trimmed = model?.trim();
+  const customModels = getCustomModels();
+  const customDefault = getCustomModelDefault();
+  if (customModels.length > 0) {
+    const resolved = trimmed && customModels.includes(trimmed)
+      ? trimmed
+      : (customDefault ?? customModels[0]);
+    if (resolved) {
+      config.settingsModel = resolved;
+    } else {
+      delete config.settingsModel;
+    }
+  } else if (trimmed) {
+    if (!getAnthropicBaseUrl() && !isDirectClaudeModelId(trimmed)) {
+      delete config.settingsModel;
+      saveConfig(config);
+      return;
+    }
+    config.settingsModel = trimmed;
+  } else {
+    delete config.settingsModel;
+  }
   saveConfig(config);
 }
 
@@ -1133,45 +1210,117 @@ export function clearDismissedUpdateVersion(): void {
 }
 
 // ============================================
-// Custom Model (for third-party APIs)
+// Custom Models (for third-party APIs)
 // ============================================
 
-/**
- * Get custom model ID override for third-party APIs.
- * When set, this single model is used for ALL API calls (main, summarization, etc.)
- */
-export function getCustomModel(): string | null {
-  const config = loadStoredConfig();
-  return config?.customModel?.trim() || null;
+function normalizeCustomModels(models: string[] | undefined | null): string[] {
+  if (!models || !Array.isArray(models)) return [];
+  const cleaned = models
+    .map((model) => model.trim())
+    .filter((model) => model.length > 0);
+  return Array.from(new Set(cleaned));
 }
 
 /**
- * Set custom model ID for third-party APIs.
- * Pass null to clear and use default Anthropic models.
+ * Get custom model IDs for third-party APIs.
+ * Backward compatible with legacy single customModel.
  */
-export function setCustomModel(model: string | null): void {
+export function getCustomModels(): string[] {
+  const config = loadStoredConfig();
+  const models = normalizeCustomModels(config?.customModels);
+  if (models.length > 0) return models;
+  const legacy = config?.customModel?.trim();
+  return legacy ? [legacy] : [];
+}
+
+/**
+ * Get the default custom model ID for third-party APIs.
+ * Falls back to the first custom model if a default is not set or invalid.
+ */
+export function getCustomModelDefault(): string | null {
+  const config = loadStoredConfig();
+  const models = getCustomModels();
+  const configuredDefault = config?.customModelDefault?.trim();
+  if (configuredDefault && models.includes(configuredDefault)) {
+    return configuredDefault;
+  }
+  return models[0] ?? null;
+}
+
+/**
+ * Legacy: Get single custom model ID override (defaults to customModelDefault).
+ */
+export function getCustomModel(): string | null {
+  return getCustomModelDefault();
+}
+
+/**
+ * Set custom model IDs for third-party APIs.
+ * Also maintains legacy customModel for compatibility.
+ */
+export function setCustomModels(models: string[], defaultModel?: string | null): void {
   const config = loadStoredConfig();
   if (!config) return;
 
-  if (model?.trim()) {
-    config.customModel = model.trim();
+  const cleaned = normalizeCustomModels(models);
+  if (cleaned.length > 0) {
+    config.customModels = cleaned;
+    const resolvedDefault = defaultModel?.trim() && cleaned.includes(defaultModel.trim())
+      ? defaultModel.trim()
+      : cleaned[0];
+    config.customModelDefault = resolvedDefault;
+    // Keep legacy single model in sync for older code paths.
+    config.customModel = resolvedDefault;
   } else {
+    delete config.customModels;
+    delete config.customModelDefault;
     delete config.customModel;
   }
   saveConfig(config);
 }
 
 /**
- * Resolve model ID based on custom model override.
- * When a custom model is configured (for OpenRouter, Ollama, etc.),
- * it overrides ALL model calls (main, summarization, extraction).
- * @param defaultModelId - The default Anthropic model ID
- * @returns The custom model if set, otherwise the default
+ * Legacy: Set single custom model ID.
+ * Pass null to clear and use default Anthropic models.
  */
-export function resolveModelId(defaultModelId: string): string {
-  const customModel = getCustomModel();
-  if (customModel) return customModel;
-  return defaultModelId;
+export function setCustomModel(model: string | null): void {
+  if (model?.trim()) {
+    setCustomModels([model.trim()], model.trim());
+  } else {
+    setCustomModels([], null);
+  }
+}
+
+/**
+ * Resolve model ID based on custom model overrides.
+ * If custom models are configured, only allow models from that list
+ * and fall back to the custom default.
+ * @param requestedModelId - The requested model ID (Anthropic default or user-selected)
+ * @returns The resolved model to use
+ */
+export function resolveModelId(requestedModelId?: string | null, fallbackCandidates: Array<string | null | undefined> = []): string {
+  const customModels = getCustomModels();
+  const candidates = [requestedModelId, ...fallbackCandidates]
+    .map((model) => model?.trim())
+    .filter((model): model is string => !!model && model.length > 0);
+
+  if (customModels.length > 0) {
+    for (const candidate of candidates) {
+      if (customModels.includes(candidate)) return candidate;
+    }
+    return getCustomModelDefault() || customModels[0] || DEFAULT_MODEL;
+  }
+
+  const customBaseUrl = getAnthropicBaseUrl();
+  if (customBaseUrl) {
+    return candidates[0] ?? DEFAULT_MODEL;
+  }
+
+  for (const candidate of candidates) {
+    if (isDirectClaudeModelId(candidate)) return candidate;
+  }
+
+  return DEFAULT_MODEL;
 }
 
 // ============================================

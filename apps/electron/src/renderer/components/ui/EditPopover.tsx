@@ -17,6 +17,7 @@ import { cn } from '@/lib/utils'
 import { usePlatform } from '@craft-agent/ui'
 import type { ContentBadge, Session, CreateSessionOptions } from '../../../shared/types'
 import { useActiveWorkspace, useAppShellContext, useSession } from '@/context/AppShellContext'
+import { DEFAULT_SETTINGS_MODEL } from '@config/models'
 import { useEscapeInterrupt } from '@/context/EscapeInterruptContext'
 import { ChatDisplay } from '../app-shell/ChatDisplay'
 
@@ -672,7 +673,20 @@ export function EditPopover({
   }
 
   // Use App context for session management (same code path as main chat)
-  const { onCreateSession, onSendMessage } = useAppShellContext()
+  const { onCreateSession, onSendMessage, customModels, customModelDefault, settingsEditModel } = useAppShellContext()
+
+  const resolvedSettingsModel = useMemo(() => {
+    const preferred = settingsEditModel?.trim()
+    if (customModels.length > 0) {
+      if (preferred && customModels.includes(preferred)) {
+        return preferred
+      }
+      return customModelDefault ?? customModels[0]
+    }
+    return preferred || DEFAULT_SETTINGS_MODEL
+  }, [settingsEditModel, customModels, customModelDefault])
+
+  const effectiveModel = resolvedSettingsModel || model || DEFAULT_SETTINGS_MODEL
 
   // Session ID for inline execution (created on first message)
   const [inlineSessionId, setInlineSessionId] = useState<string | null>(null)
@@ -681,8 +695,9 @@ export function EditPopover({
   // Pass empty string when no session yet - atom returns null for unknown IDs
   const inlineSession = useSession(inlineSessionId || '')
 
-  // Model state for ChatDisplay (starts with prop value, can be changed by user)
-  const [currentModel, setCurrentModel] = useState(model || 'haiku')
+  // Model state for ChatDisplay (starts with effective model, can be changed by user)
+  const [currentModel, setCurrentModel] = useState(effectiveModel)
+  const lastEffectiveModelRef = useRef(effectiveModel)
 
   // Create a stub session for ChatDisplay when no real session exists yet
   // This allows showing the input before the first message is sent
@@ -842,10 +857,21 @@ export function EditPopover({
   // Reset state when popover opens
   useEffect(() => {
     if (open) {
-      setCurrentModel(model || 'haiku')
+      setCurrentModel(effectiveModel)
       resetInlineSession()
     }
-  }, [open, model, resetInlineSession])
+  }, [open, effectiveModel, resetInlineSession])
+
+  useEffect(() => {
+    if (!open) {
+      lastEffectiveModelRef.current = effectiveModel
+      return
+    }
+    if (currentModel === lastEffectiveModelRef.current && currentModel !== effectiveModel) {
+      setCurrentModel(effectiveModel)
+    }
+    lastEffectiveModelRef.current = effectiveModel
+  }, [open, currentModel, effectiveModel])
 
   // Handle sending message from ChatDisplay (inline mode)
   // Creates hidden session on first message, then uses App context for sending
@@ -856,7 +882,7 @@ export function EditPopover({
     let sessionId = inlineSessionId
     if (!sessionId && workspace?.id) {
       const createOptions: CreateSessionOptions = {
-        model: model || 'haiku',
+        model: currentModel,
         systemPromptPreset: systemPromptPreset || 'mini',
         permissionMode,
         workingDirectory,
@@ -872,7 +898,7 @@ export function EditPopover({
     if (sessionId) {
       onSendMessage(sessionId, prompt, undefined, undefined, badges)
     }
-  }, [context, inlineSessionId, workspace?.id, model, systemPromptPreset, permissionMode, workingDirectory, onCreateSession, onSendMessage])
+  }, [context, inlineSessionId, workspace?.id, currentModel, systemPromptPreset, permissionMode, workingDirectory, onCreateSession, onSendMessage])
 
   // Legacy mode: navigates to chat in the same window
   const handleLegacySendMessage = useCallback((message: string) => {
@@ -881,14 +907,14 @@ export function EditPopover({
     const encodedBadges = encodeURIComponent(JSON.stringify(badges))
 
     const workdirParam = workingDirectory ? `&workdir=${encodeURIComponent(workingDirectory)}` : ''
-    const modelParam = model ? `&model=${encodeURIComponent(model)}` : ''
+    const modelParam = currentModel ? `&model=${encodeURIComponent(currentModel)}` : ''
     const systemPromptParam = systemPromptPreset ? `&systemPrompt=${encodeURIComponent(systemPromptPreset)}` : ''
     // Navigate in same window by omitting window=focused parameter
     const url = `craftagents://action/new-chat?input=${encodedInput}&send=true&mode=${permissionMode}&badges=${encodedBadges}${workdirParam}${modelParam}${systemPromptParam}`
 
     window.electronAPI.openUrl(url)
     setOpen(false)
-  }, [context, workingDirectory, model, systemPromptPreset, permissionMode, setOpen])
+  }, [context, workingDirectory, currentModel, systemPromptPreset, permissionMode, setOpen])
 
   return (
     <>

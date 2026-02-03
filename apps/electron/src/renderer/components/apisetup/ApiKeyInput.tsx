@@ -28,6 +28,8 @@ export interface ApiKeySubmitData {
   apiKey: string
   baseUrl?: string
   customModel?: string
+  customModels?: string[]
+  customModelDefault?: string
 }
 
 export interface ApiKeyInputProps {
@@ -75,9 +77,17 @@ export function ApiKeyInput({
   const [showValue, setShowValue] = useState(false)
   const [baseUrl, setBaseUrl] = useState(PRESETS[0].url)
   const [activePreset, setActivePreset] = useState<PresetKey>('anthropic')
-  const [customModel, setCustomModel] = useState('')
+  const [customModels, setCustomModels] = useState<string[]>([''])
+  const [customModelDefault, setCustomModelDefault] = useState('')
 
   const isDisabled = disabled || status === 'validating'
+
+  const syncDefaultModel = (models: string[], currentDefault: string) => {
+    const cleaned = models.map((model) => model.trim()).filter(Boolean)
+    if (cleaned.length === 0) return ''
+    if (currentDefault && cleaned.includes(currentDefault)) return currentDefault
+    return cleaned[0]
+  }
 
   const handlePresetSelect = (preset: Preset) => {
     setActivePreset(preset.key)
@@ -89,9 +99,11 @@ export function ApiKeyInput({
     // Pre-fill recommended model for Ollama; clear for all others
     // (Anthropic hides the field entirely, others default to Claude model IDs when empty)
     if (preset.key === 'ollama') {
-      setCustomModel('qwen3-coder')
+      setCustomModels(['qwen3-coder'])
+      setCustomModelDefault('qwen3-coder')
     } else {
-      setCustomModel('')
+      setCustomModels([''])
+      setCustomModelDefault('')
     }
   }
 
@@ -106,10 +118,14 @@ export function ApiKeyInput({
     // (custom endpoints like Ollama don't require API keys)
     const effectiveBaseUrl = baseUrl.trim()
     const isDefault = effectiveBaseUrl === PRESETS[0].url || !effectiveBaseUrl
+    const cleanedModels = customModels.map((model) => model.trim()).filter(Boolean)
+    const resolvedDefault = syncDefaultModel(cleanedModels, customModelDefault)
     onSubmit({
       apiKey: apiKey.trim(),
       baseUrl: isDefault ? undefined : effectiveBaseUrl,
-      customModel: customModel.trim() || undefined,
+      customModel: resolvedDefault || undefined,
+      customModels: cleanedModels.length > 0 ? cleanedModels : undefined,
+      customModelDefault: resolvedDefault || undefined,
     })
   }
 
@@ -192,25 +208,78 @@ export function ApiKeyInput({
         </div>
       </div>
 
-      {/* Custom Model (optional) — hidden for Anthropic since it uses its own model routing */}
+      {/* Custom Models (optional) — hidden for Anthropic since it uses its own model routing */}
       {activePreset !== 'anthropic' && (
         <div className="space-y-2">
           <Label htmlFor="custom-model" className="text-muted-foreground font-normal">
-            Model <span className="text-foreground/30">· optional</span>
+            Models <span className="text-foreground/30">· optional</span>
           </Label>
-          <div className={cn(
-            "rounded-md shadow-minimal transition-colors",
-            "bg-foreground-2 focus-within:bg-background"
-          )}>
-            <Input
-              id="custom-model"
-              type="text"
-              value={customModel}
-              onChange={(e) => setCustomModel(e.target.value)}
-              placeholder="e.g. openai/gpt-5, qwen3-coder"
-              className="border-0 bg-transparent shadow-none"
-              disabled={isDisabled}
-            />
+          <div className="space-y-2">
+            {customModels.map((model, index) => {
+              const isDefault = model.trim() && model.trim() === customModelDefault
+              return (
+                <div key={`model-${index}`} className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    className={cn(
+                      "h-6 w-6 rounded-full border border-foreground/10 text-xs",
+                      isDefault ? "bg-foreground text-background" : "text-muted-foreground"
+                    )}
+                    onClick={() => {
+                      const trimmed = model.trim()
+                      if (trimmed) setCustomModelDefault(trimmed)
+                    }}
+                    title="Set as default"
+                    disabled={isDisabled || !model.trim()}
+                  >
+                    {isDefault ? '✓' : '•'}
+                  </button>
+                  <div className={cn(
+                    "flex-1 rounded-md shadow-minimal transition-colors",
+                    "bg-foreground-2 focus-within:bg-background"
+                  )}>
+                    <Input
+                      id={index === 0 ? 'custom-model' : undefined}
+                      type="text"
+                      value={model}
+                      onChange={(e) => {
+                        const next = [...customModels]
+                        next[index] = e.target.value
+                        setCustomModels(next)
+                        setCustomModelDefault(syncDefaultModel(next, customModelDefault))
+                      }}
+                      placeholder="e.g. openai/gpt-5, qwen3-coder"
+                      className="border-0 bg-transparent shadow-none"
+                      disabled={isDisabled}
+                    />
+                  </div>
+                  {customModels.length > 1 && (
+                    <button
+                      type="button"
+                      className="h-7 px-2 text-xs rounded-md bg-background shadow-minimal text-muted-foreground hover:text-foreground"
+                      onClick={() => {
+                        const next = customModels.filter((_, idx) => idx !== index)
+                        setCustomModels(next.length > 0 ? next : [''])
+                        setCustomModelDefault(syncDefaultModel(next, customModelDefault))
+                      }}
+                      disabled={isDisabled}
+                    >
+                      Remove
+                    </button>
+                  )}
+                </div>
+              )
+            })}
+            <div>
+              <button
+                type="button"
+                className="h-7 px-2 text-xs rounded-md bg-background shadow-minimal text-muted-foreground hover:text-foreground"
+                onClick={() => setCustomModels([...customModels, ''])}
+                disabled={isDisabled}
+              >
+                Add model
+              </button>
+            </div>
           </div>
           {/* Contextual help links for providers that need model format guidance */}
           {activePreset === 'openrouter' && (

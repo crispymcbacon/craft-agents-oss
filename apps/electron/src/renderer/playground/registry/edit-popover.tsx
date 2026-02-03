@@ -257,7 +257,9 @@ const mockAppShellContext = {
   pendingPermissions: new Map(),
   pendingCredentials: new Map(),
   currentModel: 'haiku',
-  customModel: null,
+  customModels: [],
+  customModelDefault: null,
+  settingsEditModel: 'haiku',
   sessionOptions: new Map(),
   getDraft: () => '',
   onSelectSession: () => {},
@@ -271,6 +273,7 @@ const mockAppShellContext = {
   onOpenFile: () => {},
   onOpenUrl: () => {},
   onModelChange: () => {},
+  onSettingsEditModelChange: () => {},
   refreshCustomModel: async () => {},
   onRefreshWorkspaces: () => {},
   // Session callbacks required by EditPopover

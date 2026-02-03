@@ -11,7 +11,7 @@ import { WindowManager } from './window-manager'
 import { registerOnboardingHandlers } from './onboarding'
 import { IPC_CHANNELS, type FileAttachment, type StoredAttachment, type AuthType, type ApiSetupInfo, type SendMessageOptions } from '../shared/types'
 import { readFileAttachment, perf, validateImageForClaudeAPI, IMAGE_LIMITS } from '@craft-agent/shared/utils'
-import { getAuthType, setAuthType, getPreferencesPath, getCustomModel, setCustomModel, getModel, setModel, getSessionDraft, setSessionDraft, deleteSessionDraft, getAllSessionDrafts, getWorkspaceByNameOrId, addWorkspace, setActiveWorkspace, getAnthropicBaseUrl, setAnthropicBaseUrl, loadStoredConfig, saveConfig, type Workspace, SUMMARIZATION_MODEL } from '@craft-agent/shared/config'
+import { getAuthType, setAuthType, getPreferencesPath, getCustomModel, getCustomModels, getCustomModelDefault, setCustomModel, setCustomModels, getModel, setModel, getSettingsModel, setSettingsModel, getSessionDraft, setSessionDraft, deleteSessionDraft, getAllSessionDrafts, getWorkspaceByNameOrId, addWorkspace, setActiveWorkspace, getAnthropicBaseUrl, setAnthropicBaseUrl, loadStoredConfig, saveConfig, type Workspace, SUMMARIZATION_MODEL } from '@craft-agent/shared/config'
 import { getSessionAttachmentsPath } from '@craft-agent/shared/sessions'
 import { loadWorkspaceSources, getSourcesBySlugs, type LoadedSource } from '@craft-agent/shared/sources'
 import { isValidThinkingLevel } from '@craft-agent/shared/agent/thinking-levels'
@@ -1160,11 +1160,15 @@ export function registerIpcHandlers(sessionManager: SessionManager, windowManage
     let apiKey: string | undefined
     let anthropicBaseUrl: string | undefined
     let customModel: string | undefined
+    let customModels: string[] | undefined
+    let customModelDefault: string | undefined
 
     if (authType === 'api_key') {
       apiKey = await manager.getApiKey() ?? undefined
       anthropicBaseUrl = getAnthropicBaseUrl() ?? undefined
       customModel = getCustomModel() ?? undefined
+      customModels = getCustomModels()
+      customModelDefault = getCustomModelDefault() ?? undefined
       // Keyless providers (Ollama) are valid when a custom base URL is configured
       hasCredential = !!apiKey || !!anthropicBaseUrl
     } else if (authType === 'oauth_token') {
@@ -1177,11 +1181,13 @@ export function registerIpcHandlers(sessionManager: SessionManager, windowManage
       apiKey,
       anthropicBaseUrl,
       customModel,
+      customModels,
+      customModelDefault,
     }
   })
 
   // Update API setup and credential
-  ipcMain.handle(IPC_CHANNELS.SETTINGS_UPDATE_API_SETUP, async (_event, authType: AuthType, credential?: string, anthropicBaseUrl?: string | null, customModel?: string | null) => {
+  ipcMain.handle(IPC_CHANNELS.SETTINGS_UPDATE_API_SETUP, async (_event, authType: AuthType, credential?: string, anthropicBaseUrl?: string | null, customModel?: string | null, customModels?: string[] | null, customModelDefault?: string | null) => {
     const manager = getCredentialManager()
 
     // Clear old credentials when switching auth types
@@ -1212,8 +1218,16 @@ export function registerIpcHandlers(sessionManager: SessionManager, windowManage
       }
     }
 
-    // Update custom model (null to clear, undefined to keep unchanged)
-    if (customModel !== undefined) {
+    // Update custom models (null to clear, undefined to keep unchanged)
+    if (customModels !== undefined) {
+      setCustomModels(customModels ?? [], customModelDefault ?? null)
+      if (customModels && customModels.length > 0) {
+        ipcLog.info('Custom models set:', customModels)
+      } else {
+        ipcLog.info('Custom models cleared')
+      }
+    } else if (customModel !== undefined) {
+      // Legacy single-model update
       setCustomModel(customModel)
       if (customModel) {
         ipcLog.info('Custom model set:', customModel)
@@ -1399,6 +1413,28 @@ export function registerIpcHandlers(sessionManager: SessionManager, windowManage
   ipcMain.handle(IPC_CHANNELS.SETTINGS_SET_MODEL, async (_event, model: string) => {
     setModel(model)
     ipcLog.info(`Global model updated to: ${model}`)
+  })
+
+  // Get settings/mini-agent default model
+  ipcMain.handle(IPC_CHANNELS.SETTINGS_GET_SETTINGS_MODEL, async (): Promise<string> => {
+    return getSettingsModel()
+  })
+
+  // Set settings/mini-agent default model
+  ipcMain.handle(IPC_CHANNELS.SETTINGS_SET_SETTINGS_MODEL, async (_event, model: string) => {
+    const customModels = getCustomModels()
+    const customDefault = getCustomModelDefault()
+    const trimmed = model?.trim()
+    const resolved = customModels.length > 0
+      ? (trimmed && customModels.includes(trimmed) ? trimmed : (customDefault ?? customModels[0]))
+      : trimmed
+    if (resolved) {
+      setSettingsModel(resolved)
+      ipcLog.info(`Settings model updated to: ${resolved}`)
+    } else {
+      setSettingsModel('')
+      ipcLog.info('Settings model cleared; falling back to default.')
+    }
   })
 
   // ============================================================

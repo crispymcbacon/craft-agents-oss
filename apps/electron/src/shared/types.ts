@@ -612,6 +612,8 @@ export const IPC_CHANNELS = {
   // Settings - Model
   SETTINGS_GET_MODEL: 'settings:getModel',
   SETTINGS_SET_MODEL: 'settings:setModel',
+  SETTINGS_GET_SETTINGS_MODEL: 'settings:getSettingsModel',
+  SETTINGS_SET_SETTINGS_MODEL: 'settings:setSettingsModel',
   SESSION_GET_MODEL: 'session:getModel',
   SESSION_SET_MODEL: 'session:setModel',
 
@@ -857,7 +859,9 @@ export interface ElectronAPI {
     credential?: string  // API key or OAuth token based on authType
     mcpCredentials?: { accessToken: string; clientId?: string }  // MCP OAuth credentials
     anthropicBaseUrl?: string | null  // Custom Anthropic API base URL
-    customModel?: string | null  // Custom model ID override
+    customModel?: string | null  // Legacy single custom model ID override
+    customModels?: string[] | null  // Custom model IDs for third-party APIs
+    customModelDefault?: string | null  // Default custom model ID
   }): Promise<OnboardingSaveResult>
   // Claude OAuth (two-step flow)
   startClaudeOAuth(): Promise<{ success: boolean; authUrl?: string; error?: string }>
@@ -867,12 +871,15 @@ export interface ElectronAPI {
 
   // Settings - API Setup
   getApiSetup(): Promise<ApiSetupInfo>
-  updateApiSetup(authType: AuthType, credential?: string, anthropicBaseUrl?: string | null, customModel?: string | null): Promise<void>
+  updateApiSetup(authType: AuthType, credential?: string, anthropicBaseUrl?: string | null, customModel?: string | null, customModels?: string[] | null, customModelDefault?: string | null): Promise<void>
   testApiConnection(apiKey: string, baseUrl?: string, modelName?: string): Promise<{ success: boolean; error?: string; modelCount?: number }>
 
   // Settings - Model (global default)
   getModel(): Promise<string | null>
   setModel(model: string): Promise<void>
+  // Settings - Model (settings/mini-agent default)
+  getSettingsModel(): Promise<string>
+  setSettingsModel(model: string): Promise<void>
   // Session-specific model (overrides global)
   getSessionModel(sessionId: string, workspaceId: string): Promise<string | null>
   setSessionModel(sessionId: string, workspaceId: string, model: string | null): Promise<void>
@@ -1037,7 +1044,9 @@ export interface ApiSetupInfo {
   hasCredential: boolean
   apiKey?: string  // The stored API key (only returned for api_key auth type)
   anthropicBaseUrl?: string  // Custom Anthropic API base URL (for third-party compatible APIs)
-  customModel?: string  // Custom model ID override (for third-party APIs)
+  customModel?: string  // Legacy single custom model ID override
+  customModels?: string[]  // Custom model IDs for third-party APIs
+  customModelDefault?: string  // Default custom model ID
 }
 
 /**

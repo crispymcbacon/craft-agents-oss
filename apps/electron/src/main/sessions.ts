@@ -1,5 +1,4 @@
 import { app } from 'electron'
-import * as Sentry from '@sentry/electron/main'
 import { join } from 'path'
 import { existsSync } from 'fs'
 import { rm, readFile } from 'fs/promises'
@@ -52,6 +51,38 @@ import { type ThinkingLevel, DEFAULT_THINKING_LEVEL } from '@craft-agent/shared/
 import { evaluateAutoLabels } from '@craft-agent/shared/labels/auto'
 import { listLabels } from '@craft-agent/shared/labels/storage'
 import { extractLabelId } from '@craft-agent/shared/labels'
+
+let sentryPromise: Promise<typeof import('@sentry/electron/main') | null> | null = null
+const sentryQueue: Array<{ error: unknown; context?: Parameters<NonNullable<typeof import('@sentry/electron/main')>['captureException']>[1] }> = []
+const MAX_SENTRY_QUEUE = 50
+
+function getSentry(): Promise<typeof import('@sentry/electron/main') | null> | null {
+  if (!app?.getAppPath) return null
+  if (!sentryPromise) {
+    sentryPromise = import('@sentry/electron/main').catch(() => null)
+  }
+  return sentryPromise
+}
+
+function captureException(error: unknown, context?: Parameters<NonNullable<typeof import('@sentry/electron/main')>['captureException']>[1]): void {
+  const promise = getSentry()
+  if (!promise) {
+    return
+  }
+  if (sentryQueue.length < MAX_SENTRY_QUEUE) {
+    sentryQueue.push({ error, context })
+  }
+  promise.then((Sentry) => {
+    if (Sentry?.captureException) {
+      if (sentryQueue.length > 0) {
+        const queued = sentryQueue.splice(0, sentryQueue.length)
+        for (const item of queued) {
+          Sentry.captureException(item.error, item.context)
+        }
+      }
+    }
+  })
+}
 
 /**
  * Sanitize message content for use as session title.
@@ -717,6 +748,16 @@ export class SessionManager {
     sessionLog.info(`Sources reloaded for session ${managed.id}: ${Object.keys(mcpServers).length} MCP, ${Object.keys(apiServers).length} API`)
   }
 
+  private refreshAgentModels(): void {
+    const config = loadStoredConfig()
+    for (const managed of this.sessions.values()) {
+      if (!managed.agent) continue
+      const wsConfig = loadWorkspaceConfig(managed.workspace.rootPath)
+      const resolvedModel = resolveModelId(managed.model, [wsConfig?.defaults?.model, config?.model, DEFAULT_MODEL])
+      managed.agent.setModel(resolvedModel)
+    }
+  }
+
   /**
    * Reinitialize authentication environment variables.
    * Call this after onboarding or settings changes to pick up new credentials.
@@ -767,6 +808,9 @@ export class SessionManager {
 
       // Reset cached summarization client so it picks up new credentials/base URL
       resetSummarizationClient()
+
+      // Ensure active agents use a model compatible with the current API setup.
+      this.refreshAgentModels()
     } catch (error) {
       sessionLog.error('Failed to reinitialize auth:', error)
       throw error
@@ -1409,7 +1453,7 @@ export class SessionManager {
     })
 
     // Model priority: options.model > storedSession.model > workspace default
-    const resolvedModel = options?.model || storedSession.model || defaultModel
+    const resolvedModel = resolveModelId(options?.model, [storedSession.model, defaultModel, DEFAULT_MODEL])
 
     // Log mini agent session creation
     if (options?.systemPromptPreset === 'mini' || options?.model) {
@@ -1470,7 +1514,7 @@ export class SessionManager {
       managed.agent = new CraftAgent({
         workspace: managed.workspace,
         // Session model takes priority, fallback to global config, then resolve with customModel override
-        model: resolveModelId(managed.model || config?.model || DEFAULT_MODEL),
+        model: resolveModelId(managed.model, [config?.model, DEFAULT_MODEL]),
         // Initialize thinking level at construction to avoid race conditions
         thinkingLevel: managed.thinkingLevel,
         isHeadless: !AGENT_FLAGS.defaultModesEnabled,
@@ -2286,8 +2330,7 @@ export class SessionManager {
       if (managed.agent) {
         // Fallback chain: session model > workspace default > global config > DEFAULT_MODEL
         const wsConfig = loadWorkspaceConfig(managed.workspace.rootPath)
-        const effectiveModel = model ?? wsConfig?.defaults?.model ?? loadStoredConfig()?.model ?? DEFAULT_MODEL
-        const resolvedModel = resolveModelId(effectiveModel)
+        const resolvedModel = resolveModelId(model, [wsConfig?.defaults?.model, loadStoredConfig()?.model, DEFAULT_MODEL])
         managed.agent.setModel(resolvedModel)
       }
       // Notify renderer of the model change
@@ -2693,7 +2736,7 @@ export class SessionManager {
         sessionLog.error('Error stack:', error instanceof Error ? error.stack : 'No stack')
 
         // Report chat/SDK errors to Sentry for crash tracking
-        Sentry.captureException(error, {
+        captureException(error, {
           tags: { errorSource: 'chat', sessionId },
         })
 
@@ -2865,7 +2908,7 @@ export class SessionManager {
       ).catch(err => {
         sessionLog.error('Error processing queued message:', err)
         // Report queued message failures to Sentry — these indicate SDK/chat pipeline errors
-        Sentry.captureException(err, {
+        captureException(err, {
           tags: { errorSource: 'chat-queue', sessionId },
         })
         this.sendEvent({
@@ -3501,7 +3544,7 @@ To view this task's output:
               managed.authRetryInProgress = false
               sessionLog.error(`[auth-retry] Failed to retry after auth refresh for session ${sessionId}:`, retryError)
               // Report auth retry failures to Sentry — indicates credential/SDK issues
-              Sentry.captureException(retryError, {
+              captureException(retryError, {
                 tags: { errorSource: 'auth-retry', sessionId },
               })
               // Show the original error to the user since retry failed
