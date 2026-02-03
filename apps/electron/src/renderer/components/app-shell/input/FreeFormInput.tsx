@@ -236,7 +236,28 @@ export function FreeFormInput({
   // Read custom model and workspace info from context.
   // Uses optional variant so playground (no provider) doesn't crash.
   const appShellCtx = useOptionalAppShellContext()
-  const customModel = appShellCtx?.customModel ?? null
+  const customModels = appShellCtx?.customModels ?? []
+  const customModelDefault = appShellCtx?.customModelDefault ?? null
+  const hasCustomModels = customModels.length > 0
+  const effectiveCurrentModel = hasCustomModels
+    ? (customModels.includes(currentModel) ? currentModel : (customModelDefault || customModels[0]))
+    : currentModel
+  const correctedModelRef = React.useRef<string | null>(null)
+  React.useEffect(() => {
+    if (!hasCustomModels || !effectiveCurrentModel) {
+      correctedModelRef.current = null
+      return
+    }
+    if (!customModels.includes(currentModel)) {
+      if (correctedModelRef.current === effectiveCurrentModel) {
+        return
+      }
+      correctedModelRef.current = effectiveCurrentModel
+      onModelChange?.(effectiveCurrentModel)
+    } else {
+      correctedModelRef.current = null
+    }
+  }, [hasCustomModels, effectiveCurrentModel, currentModel, customModels, onModelChange])
   // Access todoStates and onTodoStateChange from context for the # menu state picker
   const todoStates = appShellCtx?.todoStates ?? []
   const onTodoStateChange = appShellCtx?.onTodoStateChange
@@ -1520,28 +1541,36 @@ export function FreeFormInput({
                     )}
                   >
                     {/* Show custom model name when a custom API connection is active */}
-                    {getModelShortName(customModel || currentModel)}
-                    {!customModel && <ChevronDown className="h-3 w-3 opacity-50 shrink-0" />}
+                    {getModelShortName(effectiveCurrentModel)}
+                    <ChevronDown className="h-3 w-3 opacity-50 shrink-0" />
                   </button>
                 </DropdownMenuTrigger>
               </TooltipTrigger>
               <TooltipContent side="top">Model</TooltipContent>
             </Tooltip>
             <StyledDropdownMenuContent side="top" align="end" sideOffset={8} className="min-w-[240px]">
-              {/* When custom model is active, show it as a static item instead of Anthropic options */}
-              {customModel ? (
-                <StyledDropdownMenuItem
-                  disabled
-                  className="flex items-center justify-between px-2 py-2 rounded-lg"
-                >
-                  <div className="text-left">
-                    <div className="font-medium text-sm">{customModel}</div>
-                    <div className="text-xs text-muted-foreground">Custom API connection</div>
-                  </div>
-                  <Check className="h-4 w-4 text-foreground shrink-0 ml-3" />
-                </StyledDropdownMenuItem>
+              {hasCustomModels ? (
+                customModels.map((modelId) => {
+                  const isSelected = effectiveCurrentModel === modelId
+                  return (
+                    <StyledDropdownMenuItem
+                      key={modelId}
+                      onSelect={() => onModelChange(modelId)}
+                      className="flex items-center justify-between px-2 py-2 rounded-lg cursor-pointer"
+                    >
+                      <div className="text-left">
+                        <div className="font-medium text-sm">{modelId}</div>
+                        {modelId === customModelDefault && (
+                          <div className="text-xs text-muted-foreground">Default</div>
+                        )}
+                      </div>
+                      {isSelected && (
+                        <Check className="h-4 w-4 text-foreground shrink-0 ml-3" />
+                      )}
+                    </StyledDropdownMenuItem>
+                  )
+                })
               ) : (
-                /* Standard Anthropic model options */
                 MODELS.map((model) => {
                   const isSelected = currentModel === model.id
                   const descriptions: Record<string, string> = {
@@ -1568,7 +1597,7 @@ export function FreeFormInput({
               )}
 
               {/* Thinking level selector — only shown for Claude models (extended thinking is Claude-specific) */}
-              {(!customModel || isClaudeModel(customModel)) && (
+              {isClaudeModel(effectiveCurrentModel) && (
                 <>
                   <StyledDropdownMenuSeparator className="my-1" />
 
@@ -1619,7 +1648,7 @@ export function FreeFormInput({
                             since that's when auto-compaction kicks in - not the full context window.
                             Falls back to known model context window when SDK hasn't reported usage yet. */}
                         {(() => {
-                          const ctxWindow = contextStatus.contextWindow || getModelContextWindow(customModel || currentModel)
+                          const ctxWindow = contextStatus.contextWindow || getModelContextWindow(effectiveCurrentModel)
                           return ctxWindow ? (
                             <span className="opacity-60">/ {formatTokenCount(Math.round(ctxWindow * 0.775))}</span>
                           ) : null
@@ -1639,7 +1668,7 @@ export function FreeFormInput({
             // not the full context window - this gives users meaningful warnings before compaction kicks in.
             // SDK triggers compaction at ~155k tokens for a 200k context window.
             // Falls back to known per-model context window when SDK hasn't reported usage yet.
-            const effectiveContextWindow = contextStatus?.contextWindow || getModelContextWindow(customModel || currentModel)
+            const effectiveContextWindow = contextStatus?.contextWindow || getModelContextWindow(effectiveCurrentModel)
             const compactionThreshold = effectiveContextWindow
               ? Math.round(effectiveContextWindow * 0.775)
               : null

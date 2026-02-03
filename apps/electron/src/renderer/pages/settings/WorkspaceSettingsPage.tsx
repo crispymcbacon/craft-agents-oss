@@ -49,7 +49,8 @@ export default function WorkspaceSettingsPage() {
   const onModelChange = appShellContext.onModelChange
   const activeWorkspaceId = appShellContext.activeWorkspaceId
   const onRefreshWorkspaces = appShellContext.onRefreshWorkspaces
-  const customModel = appShellContext.customModel
+  const customModels = appShellContext.customModels
+  const customModelDefault = appShellContext.customModelDefault
 
   // Workspace settings state
   const [wsName, setWsName] = useState('')
@@ -82,7 +83,19 @@ export default function WorkspaceSettingsPage() {
         if (settings) {
           setWsName(settings.name || '')
           setWsNameEditing(settings.name || '')
-          setWsModel(settings.model || 'claude-sonnet-4-5-20250929')
+          const fallbackModel = customModels.length > 0
+            ? (customModelDefault || customModels[0])
+            : 'claude-sonnet-4-5-20250929'
+          if (customModels.length > 0 && settings.model && !customModels.includes(settings.model)) {
+            setWsModel(fallbackModel)
+            try {
+              await window.electronAPI.updateWorkspaceSetting(activeWorkspaceId, 'model', fallbackModel)
+            } catch (error) {
+              console.error('Failed to persist fallback model:', error)
+            }
+          } else {
+            setWsModel(settings.model || fallbackModel)
+          }
           setWsThinkingLevel(settings.thinkingLevel || DEFAULT_THINKING_LEVEL)
           setPermissionMode(settings.permissionMode || 'ask')
           setWorkingDirectory(settings.workingDirectory || '')
@@ -126,7 +139,7 @@ export default function WorkspaceSettingsPage() {
     }
 
     loadWorkspaceSettings()
-  }, [activeWorkspaceId])
+  }, [activeWorkspaceId, customModels, customModelDefault])
 
   // Save workspace setting
   const updateWorkspaceSetting = useCallback(
@@ -395,27 +408,25 @@ export default function WorkspaceSettingsPage() {
             {/* Model */}
             <SettingsSection title="Model">
               <SettingsCard>
-                {/* When a custom API connection is active, model is fixed — show info instead of selector */}
-                {customModel ? (
-                  <SettingsRow
-                    label="Default model"
-                    description="Set via API connection"
-                  >
-                    <span className="text-sm text-muted-foreground">{customModel}</span>
-                  </SettingsRow>
-                ) : (
-                  <SettingsMenuSelectRow
-                    label="Default model"
-                    description="AI model for new chats"
-                    value={wsModel}
-                    onValueChange={handleModelChange}
-                    options={[
-                      { value: 'claude-opus-4-5-20251101', label: 'Opus 4.5', description: 'Most capable for complex work' },
-                      { value: 'claude-sonnet-4-5-20250929', label: 'Sonnet 4.5', description: 'Best for everyday tasks' },
-                      { value: 'claude-haiku-4-5-20251001', label: 'Haiku 4.5', description: 'Fastest for quick answers' },
-                    ]}
-                  />
-                )}
+                <SettingsMenuSelectRow
+                  label="Default model"
+                  description="AI model for new chats"
+                  value={wsModel}
+                  onValueChange={handleModelChange}
+                  options={
+                    customModels.length > 0
+                      ? customModels.map((modelId) => ({
+                          value: modelId,
+                          label: modelId,
+                          description: modelId === customModelDefault ? 'Default for custom API' : undefined,
+                        }))
+                      : [
+                          { value: 'claude-opus-4-5-20251101', label: 'Opus 4.5', description: 'Most capable for complex work' },
+                          { value: 'claude-sonnet-4-5-20250929', label: 'Sonnet 4.5', description: 'Best for everyday tasks' },
+                          { value: 'claude-haiku-4-5-20251001', label: 'Haiku 4.5', description: 'Fastest for quick answers' },
+                        ]
+                  }
+                />
                 <SettingsMenuSelectRow
                   label="Thinking level"
                   description="Reasoning depth for new chats"

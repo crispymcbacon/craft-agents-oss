@@ -85,6 +85,8 @@ export function registerOnboardingHandlers(sessionManager: SessionManager): void
     mcpCredentials?: { accessToken: string; clientId?: string }
     anthropicBaseUrl?: string | null
     customModel?: string | null
+    customModels?: string[] | null
+    customModelDefault?: string | null
   }): Promise<OnboardingSaveResult> => {
     mainLog.info('[Onboarding:Main] ONBOARDING_SAVE_CONFIG received', {
       authType: config.authType,
@@ -96,6 +98,8 @@ export function registerOnboardingHandlers(sessionManager: SessionManager): void
       hasMcpCredentials: !!config.mcpCredentials,
       anthropicBaseUrl: config.anthropicBaseUrl,
       customModel: config.customModel,
+      customModels: config.customModels,
+      customModelDefault: config.customModelDefault,
     })
 
     try {
@@ -158,6 +162,31 @@ export function registerOnboardingHandlers(sessionManager: SessionManager): void
         } else {
           delete newConfig.customModel
         }
+      }
+      // 3c. Update customModels if provided
+      if (config.customModels !== undefined) {
+        mainLog.info('[Onboarding:Main] Updating customModels to', config.customModels)
+        if (config.customModels && config.customModels.length > 0) {
+          newConfig.customModels = config.customModels.map((model) => model.trim()).filter(Boolean)
+        } else {
+          delete newConfig.customModels
+        }
+      }
+      // 3d. Update customModelDefault if provided
+      if (config.customModelDefault !== undefined) {
+        mainLog.info('[Onboarding:Main] Updating customModelDefault to', config.customModelDefault)
+        if (config.customModelDefault?.trim()) {
+          newConfig.customModelDefault = config.customModelDefault.trim()
+        } else {
+          delete newConfig.customModelDefault
+        }
+      }
+      // Keep legacy customModel in sync with customModels/default when present
+      if (newConfig.customModels && newConfig.customModels.length > 0) {
+        if (!newConfig.customModelDefault || !newConfig.customModels.includes(newConfig.customModelDefault)) {
+          newConfig.customModelDefault = newConfig.customModels[0]
+        }
+        newConfig.customModel = newConfig.customModelDefault
       }
 
       // 4. Create workspace only if workspace info is provided

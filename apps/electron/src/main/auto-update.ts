@@ -13,50 +13,57 @@
  * All platforms: quitAndInstall() handles restart natively — no external scripts.
  */
 
-import { autoUpdater } from 'electron-updater'
-import { mainLog } from './logger'
-import { getAppVersion } from '@craft-agent/shared/version'
+import { app } from "electron";
+import { mainLog } from "./logger";
+import { getAppVersion } from "@craft-agent/shared/version";
 import {
   getDismissedUpdateVersion,
   clearDismissedUpdateVersion,
-} from '@craft-agent/shared/config'
-import type { UpdateInfo } from '../shared/types'
-import type { WindowManager } from './window-manager'
+} from "@craft-agent/shared/config";
+import type { UpdateInfo } from "../shared/types";
+import type { WindowManager } from "./window-manager";
+
+let autoUpdater: import("electron-updater").AppUpdater | null = null;
+let autoUpdaterReady = false;
 
 // Module state — keeps track of update info for IPC queries
 let updateInfo: UpdateInfo = {
   available: false,
   currentVersion: getAppVersion(),
   latestVersion: null,
-  downloadState: 'idle',
+  downloadState: "idle",
   downloadProgress: 0,
-}
+};
 
-let windowManager: WindowManager | null = null
+let windowManager: WindowManager | null = null;
 
 // Flag to indicate update is in progress — used to prevent force exit during quitAndInstall
-let __isUpdating = false
+let __isUpdating = false;
 
 /**
  * Check if an update installation is in progress.
  * Used by main process to avoid force-quitting during update.
  */
 export function isUpdating(): boolean {
-  return __isUpdating
+  return __isUpdating;
 }
 
 /**
  * Set the window manager for broadcasting update events to renderer windows
  */
 export function setWindowManager(wm: WindowManager): void {
-  windowManager = wm
+  windowManager = wm;
+  // Initialize the updater whenever the app runtime is available. The launch
+  // path still controls whether we actively check for updates (see index.ts),
+  // but wiring events early keeps IPC subscribers consistent in all envs.
+  void initAutoUpdater();
 }
 
 /**
  * Get current update info (called by IPC handler)
  */
 export function getUpdateInfo(): UpdateInfo {
-  return { ...updateInfo }
+  return { ...updateInfo };
 }
 
 /**
@@ -64,13 +71,13 @@ export function getUpdateInfo(): UpdateInfo {
  * Creates a snapshot to avoid race conditions during broadcast.
  */
 function broadcastUpdateInfo(): void {
-  if (!windowManager) return
+  if (!windowManager) return;
 
-  const snapshot = { ...updateInfo }
-  const windows = windowManager.getAllWindows()
+  const snapshot = { ...updateInfo };
+  const windows = windowManager.getAllWindows();
   for (const { window } of windows) {
     if (!window.isDestroyed()) {
-      window.webContents.send('update:available', snapshot)
+      window.webContents.send("update:available", snapshot);
     }
   }
 }
@@ -79,96 +86,121 @@ function broadcastUpdateInfo(): void {
  * Broadcast download progress to all renderer windows.
  */
 function broadcastDownloadProgress(progress: number): void {
-  if (!windowManager) return
+  if (!windowManager) return;
 
-  const windows = windowManager.getAllWindows()
+  const windows = windowManager.getAllWindows();
   for (const { window } of windows) {
     if (!window.isDestroyed()) {
-      window.webContents.send('update:downloadProgress', progress)
+      window.webContents.send("update:downloadProgress", progress);
     }
   }
 }
 
-// ─── Configure electron-updater ───────────────────────────────────────────────
+async function initAutoUpdater(): Promise<
+  import("electron-updater").AppUpdater | null
+> {
+  if (autoUpdaterReady) return autoUpdater;
+  if (!app?.getVersion) return null;
 
-// Auto-download updates in the background after detection
-autoUpdater.autoDownload = true
+  try {
+    const updaterModule = await import("electron-updater");
+    autoUpdater = updaterModule.autoUpdater;
+  } catch (error) {
+    mainLog.warn("[auto-update] electron-updater unavailable:", error);
+    autoUpdater = null;
+    autoUpdaterReady = true;
+    return null;
+  }
 
-// Install on app quit (if update is downloaded but user hasn't clicked "Restart")
-autoUpdater.autoInstallOnAppQuit = true
+  if (!autoUpdater) {
+    autoUpdaterReady = true;
+    return null;
+  }
 
-// Use the logger for electron-updater internal logging
-autoUpdater.logger = {
-  info: (msg: unknown) => mainLog.info('[electron-updater]', msg),
-  warn: (msg: unknown) => mainLog.warn('[electron-updater]', msg),
-  error: (msg: unknown) => mainLog.error('[electron-updater]', msg),
-  debug: (msg: unknown) => mainLog.info('[electron-updater:debug]', msg),
+  // Auto-download updates in the background after detection
+  autoUpdater.autoDownload = true;
+
+  // Install on app quit (if update is downloaded but user hasn't clicked "Restart")
+  autoUpdater.autoInstallOnAppQuit = true;
+
+  // Use the logger for electron-updater internal logging
+  autoUpdater.logger = {
+    info: (msg: unknown) => mainLog.info("[electron-updater]", msg),
+    warn: (msg: unknown) => mainLog.warn("[electron-updater]", msg),
+    error: (msg: unknown) => mainLog.error("[electron-updater]", msg),
+    debug: (msg: unknown) => mainLog.info("[electron-updater:debug]", msg),
+  };
+
+  // ─── Event handlers ───────────────────────────────────────────────────────────
+
+  autoUpdater.on("checking-for-update", () => {
+    mainLog.info("[auto-update] Checking for updates...");
+  });
+
+  autoUpdater.on("update-available", (info) => {
+    mainLog.info(
+      `[auto-update] Update available: ${updateInfo.currentVersion} → ${info.version}`,
+    );
+
+    updateInfo = {
+      ...updateInfo,
+      available: true,
+      latestVersion: info.version,
+      downloadState: "downloading",
+      downloadProgress: 0,
+    };
+    broadcastUpdateInfo();
+  });
+
+  autoUpdater.on("update-not-available", (info) => {
+    mainLog.info(`[auto-update] Already up to date (${info.version})`);
+
+    updateInfo = {
+      ...updateInfo,
+      available: false,
+      latestVersion: info.version,
+      downloadState: "idle",
+    };
+    broadcastUpdateInfo();
+  });
+
+  autoUpdater.on("download-progress", (progress) => {
+    const percent = Math.round(progress.percent);
+    updateInfo = { ...updateInfo, downloadProgress: percent };
+    broadcastDownloadProgress(percent);
+  });
+
+  autoUpdater.on("update-downloaded", async (info) => {
+    mainLog.info(`[auto-update] Update downloaded: v${info.version}`);
+
+    updateInfo = {
+      ...updateInfo,
+      available: true,
+      latestVersion: info.version,
+      downloadState: "ready",
+      downloadProgress: 100,
+    };
+    broadcastUpdateInfo();
+
+    // Rebuild menu to show "Install Update..." option
+    const { rebuildMenu } = await import("./menu");
+    rebuildMenu();
+  });
+
+  autoUpdater.on("error", (error) => {
+    mainLog.error("[auto-update] Error:", error.message);
+
+    updateInfo = {
+      ...updateInfo,
+      downloadState: "error",
+      error: error.message,
+    };
+    broadcastUpdateInfo();
+  });
+
+  autoUpdaterReady = true;
+  return autoUpdater;
 }
-
-// ─── Event handlers ───────────────────────────────────────────────────────────
-
-autoUpdater.on('checking-for-update', () => {
-  mainLog.info('[auto-update] Checking for updates...')
-})
-
-autoUpdater.on('update-available', (info) => {
-  mainLog.info(`[auto-update] Update available: ${updateInfo.currentVersion} → ${info.version}`)
-
-  updateInfo = {
-    ...updateInfo,
-    available: true,
-    latestVersion: info.version,
-    downloadState: 'downloading',
-    downloadProgress: 0,
-  }
-  broadcastUpdateInfo()
-})
-
-autoUpdater.on('update-not-available', (info) => {
-  mainLog.info(`[auto-update] Already up to date (${info.version})`)
-
-  updateInfo = {
-    ...updateInfo,
-    available: false,
-    latestVersion: info.version,
-    downloadState: 'idle',
-  }
-  broadcastUpdateInfo()
-})
-
-autoUpdater.on('download-progress', (progress) => {
-  const percent = Math.round(progress.percent)
-  updateInfo = { ...updateInfo, downloadProgress: percent }
-  broadcastDownloadProgress(percent)
-})
-
-autoUpdater.on('update-downloaded', async (info) => {
-  mainLog.info(`[auto-update] Update downloaded: v${info.version}`)
-
-  updateInfo = {
-    ...updateInfo,
-    available: true,
-    latestVersion: info.version,
-    downloadState: 'ready',
-    downloadProgress: 100,
-  }
-  broadcastUpdateInfo()
-
-  // Rebuild menu to show "Install Update..." option
-  const { rebuildMenu } = await import('./menu')
-  rebuildMenu()
-})
-
-autoUpdater.on('error', (error) => {
-  mainLog.error('[auto-update] Error:', error.message)
-
-  updateInfo = {
-    ...updateInfo,
-    downloadState: 'error',
-    error: error.message,
-  }
-  broadcastUpdateInfo()
-})
 
 // ─── Exported API ─────────────────────────────────────────────────────────────
 
@@ -177,7 +209,7 @@ autoUpdater.on('error', (error) => {
  */
 interface CheckOptions {
   /** If true, automatically start download when update is found (default: true) */
-  autoDownload?: boolean
+  autoDownload?: boolean;
 }
 
 /**
@@ -186,29 +218,33 @@ interface CheckOptions {
  *
  * @param options.autoDownload - If false, only checks without downloading (for manual "Check Now")
  */
-export async function checkForUpdates(options: CheckOptions = {}): Promise<UpdateInfo> {
-  const { autoDownload = true } = options
+export async function checkForUpdates(
+  options: CheckOptions = {},
+): Promise<UpdateInfo> {
+  const updater = await initAutoUpdater();
+  if (!updater) return getUpdateInfo();
+  const { autoDownload = true } = options;
 
   // Temporarily override autoDownload for this check if needed
   // (e.g., manual check from settings shouldn't auto-download on metered connections)
-  const previousAutoDownload = autoUpdater.autoDownload
-  autoUpdater.autoDownload = autoDownload
+  const previousAutoDownload = updater.autoDownload;
+  updater.autoDownload = autoDownload;
 
   try {
-    await autoUpdater.checkForUpdates()
+    await updater.checkForUpdates();
   } catch (error) {
-    mainLog.error('[auto-update] Check failed:', error)
+    mainLog.error("[auto-update] Check failed:", error);
     updateInfo = {
       ...updateInfo,
-      downloadState: 'error',
-      error: error instanceof Error ? error.message : 'Check failed',
-    }
+      downloadState: "error",
+      error: error instanceof Error ? error.message : "Check failed",
+    };
   } finally {
     // Restore previous autoDownload setting
-    autoUpdater.autoDownload = previousAutoDownload
+    updater.autoDownload = previousAutoDownload;
   }
 
-  return getUpdateInfo()
+  return getUpdateInfo();
 }
 
 /**
@@ -220,31 +256,36 @@ export async function checkForUpdates(options: CheckOptions = {}): Promise<Updat
  * Then relaunches the app automatically.
  */
 export async function installUpdate(): Promise<void> {
-  if (updateInfo.downloadState !== 'ready') {
-    throw new Error('No update ready to install')
+  if (updateInfo.downloadState !== "ready") {
+    throw new Error("No update ready to install");
   }
 
-  mainLog.info('[auto-update] Installing update and restarting...')
+  mainLog.info("[auto-update] Installing update and restarting...");
 
-  updateInfo = { ...updateInfo, downloadState: 'installing' }
-  broadcastUpdateInfo()
+  updateInfo = { ...updateInfo, downloadState: "installing" };
+  broadcastUpdateInfo();
 
   // Clear dismissed version since user is explicitly updating
-  clearDismissedUpdateVersion()
+  clearDismissedUpdateVersion();
 
   // Set flag to prevent force exit from breaking electron-updater's shutdown sequence
-  __isUpdating = true
+  __isUpdating = true;
+
+  const updater = await initAutoUpdater();
+  if (!updater) {
+    throw new Error("Auto-updater unavailable");
+  }
 
   try {
     // isSilent=false shows the installer UI on Windows if needed (fallback)
     // isForceRunAfter=true ensures the app relaunches after install
-    autoUpdater.quitAndInstall(false, true)
+    updater.quitAndInstall(false, true);
   } catch (error) {
-    __isUpdating = false
-    mainLog.error('[auto-update] quitAndInstall failed:', error)
-    updateInfo = { ...updateInfo, downloadState: 'error' }
-    broadcastUpdateInfo()
-    throw error
+    __isUpdating = false;
+    mainLog.error("[auto-update] quitAndInstall failed:", error);
+    updateInfo = { ...updateInfo, downloadState: "error" };
+    broadcastUpdateInfo();
+    throw error;
   }
 }
 
@@ -252,9 +293,9 @@ export async function installUpdate(): Promise<void> {
  * Result of update check on launch
  */
 export interface UpdateOnLaunchResult {
-  action: 'none' | 'skipped' | 'ready' | 'downloading'
-  reason?: string
-  version?: string | null
+  action: "none" | "skipped" | "ready" | "downloading";
+  reason?: string;
+  version?: string | null;
 }
 
 /**
@@ -264,25 +305,31 @@ export interface UpdateOnLaunchResult {
  * - Auto-downloads if update available
  */
 export async function checkForUpdatesOnLaunch(): Promise<UpdateOnLaunchResult> {
-  mainLog.info('[auto-update] Checking for updates on launch...')
+  mainLog.info("[auto-update] Checking for updates on launch...");
 
-  const info = await checkForUpdates({ autoDownload: true })
+  const info = await checkForUpdates({ autoDownload: true });
 
   if (!info.available) {
-    return { action: 'none' }
+    return { action: "none" };
   }
 
   // Check if this version was dismissed by user
-  const dismissedVersion = getDismissedUpdateVersion()
+  const dismissedVersion = getDismissedUpdateVersion();
   if (dismissedVersion === info.latestVersion) {
-    mainLog.info(`[auto-update] Update ${info.latestVersion} was dismissed, skipping notification`)
-    return { action: 'skipped', reason: 'dismissed', version: info.latestVersion }
+    mainLog.info(
+      `[auto-update] Update ${info.latestVersion} was dismissed, skipping notification`,
+    );
+    return {
+      action: "skipped",
+      reason: "dismissed",
+      version: info.latestVersion,
+    };
   }
 
-  if (info.downloadState === 'ready') {
-    return { action: 'ready', version: info.latestVersion }
+  if (info.downloadState === "ready") {
+    return { action: "ready", version: info.latestVersion };
   }
 
   // Download in progress — will notify when ready via update-downloaded event
-  return { action: 'downloading', version: info.latestVersion }
+  return { action: "downloading", version: info.latestVersion };
 }

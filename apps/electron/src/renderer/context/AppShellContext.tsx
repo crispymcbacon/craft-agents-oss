@@ -37,8 +37,12 @@ export interface AppShellContextType {
   workspaces: Workspace[]
   activeWorkspaceId: string | null
   currentModel: string
-  /** When set, a custom model overrides the Anthropic model selector (e.g. OpenRouter) */
-  customModel: string | null
+  /** Custom model IDs for third-party APIs (e.g. OpenRouter, Ollama) */
+  customModels: string[]
+  /** Default custom model ID when using third-party APIs */
+  customModelDefault: string | null
+  /** Default model for settings/mini-agent edits */
+  settingsEditModel: string
   pendingPermissions: Map<string, PermissionRequest[]>
   pendingCredentials: Map<string, CredentialRequest[]>
   /** Get draft input text for a session - reads from ref without triggering re-renders */
@@ -94,6 +98,7 @@ export interface AppShellContextType {
 
   // Model
   onModelChange: (model: string) => void
+  onSettingsEditModelChange: (model: string) => void
   /** Re-fetch custom model from billing config (call after API connection changes) */
   refreshCustomModel: () => Promise<void>
 

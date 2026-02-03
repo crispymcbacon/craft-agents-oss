@@ -35,6 +35,8 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
   const {
     activeWorkspaceId,
     currentModel,
+    customModels,
+    customModelDefault,
     onSendMessage,
     onOpenFile,
     onOpenUrl,
@@ -169,7 +171,10 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
   }, [sessionId, activeWorkspaceId])
 
   // Effective model for this session (session-specific or global fallback)
-  const effectiveModel = session?.model || currentModel
+  const baseModel = session?.model || currentModel
+  const effectiveModel = customModels.length > 0
+    ? (customModels.includes(baseModel) ? baseModel : (customModelDefault || customModels[0]))
+    : baseModel
 
   // Working directory for this session
   const workingDirectory = session?.workingDirectory

@@ -11,7 +11,7 @@
  * Note: Appearance settings (theme, font) have been moved to AppearanceSettingsPage.
  */
 
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { PanelHeader } from '@/components/app-shell/PanelHeader'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Button } from '@/components/ui/button'
@@ -29,7 +29,9 @@ import {
   SettingsCard,
   SettingsRow,
   SettingsToggle,
+  SettingsMenuSelectRow,
 } from '@/components/settings'
+import { MODELS } from '@config/models'
 import { useUpdateChecker } from '@/hooks/useUpdateChecker'
 import { useOnboarding } from '@/hooks/useOnboarding'
 import { OnboardingWizard } from '@/components/onboarding'
@@ -45,7 +47,7 @@ export const meta: DetailsPageMeta = {
 // ============================================
 
 export default function AppSettingsPage() {
-  const { refreshCustomModel } = useAppShellContext()
+  const { refreshCustomModel, customModels, customModelDefault, settingsEditModel, onSettingsEditModelChange } = useAppShellContext()
 
   // API Connection state (read-only display — editing is done via OnboardingWizard overlay)
   const [authType, setAuthType] = useState<AuthType>('api_key')
@@ -128,6 +130,21 @@ export default function AppSettingsPage() {
     await window.electronAPI.setNotificationsEnabled(enabled)
   }, [])
 
+  const effectiveSettingsModel = customModels.length > 0 && !customModels.includes(settingsEditModel)
+    ? (customModelDefault ?? customModels[0])
+    : settingsEditModel
+  const lastSettingsModelPersistedRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    if (customModels.length > 0 && effectiveSettingsModel && effectiveSettingsModel !== settingsEditModel) {
+      if (lastSettingsModelPersistedRef.current === effectiveSettingsModel) {
+        return
+      }
+      lastSettingsModelPersistedRef.current = effectiveSettingsModel
+      onSettingsEditModelChange(effectiveSettingsModel)
+    }
+  }, [customModels, effectiveSettingsModel, settingsEditModel, onSettingsEditModelChange])
+
   return (
     <div className="h-full flex flex-col">
       <PanelHeader title="App Settings" actions={<HeaderMenu route={routes.view.settings('app')} helpFeature="app-settings" />} />
@@ -143,6 +160,31 @@ export default function AppSettingsPage() {
                   description="Get notified when AI finishes working in a chat."
                   checked={notificationsEnabled}
                   onCheckedChange={handleNotificationsEnabledChange}
+                />
+              </SettingsCard>
+            </SettingsSection>
+
+            {/* Settings Agent */}
+            <SettingsSection title="Settings Agent" description="Model used for quick edits in settings (e.g. Edit Labels).">
+              <SettingsCard>
+                <SettingsMenuSelectRow
+                  label="Default settings model"
+                  description="Applies to mini-agent edits across the app"
+                  value={effectiveSettingsModel}
+                  onValueChange={onSettingsEditModelChange}
+                  options={
+                    customModels.length > 0
+                      ? customModels.map((modelId) => ({
+                          value: modelId,
+                          label: modelId,
+                          description: modelId === customModelDefault ? 'Default for custom API' : undefined,
+                        }))
+                      : MODELS.map((model) => ({
+                          value: model.id,
+                          label: model.name,
+                          description: model.description,
+                        }))
+                  }
                 />
               </SettingsCard>
             </SettingsSection>
